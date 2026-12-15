@@ -63,18 +63,24 @@ static uint32_t lastStatus = 0, lastBufReport = 0;
 // mic frame assembly: [FRAME_MIC][PCM16LE ...]
 static uint8_t micFrame[1 + MIC_FRAME_SAMPLES * 2 * 2];
 
-// Raw PCM stream (PeckBoard): one TCP client at a time sends s16le mono at
-// PCM_RATE; it is read only as fast as the speaker ring has room, so TCP flow
-// control paces the sender. No auth: see PROTOCOL.md.
+// Raw PCM stream (PeckBoard): one TCP client plays at a time and sends s16le
+// mono at PCM_RATE; it is read only as fast as the speaker ring has room, so TCP
+// flow control paces the sender. Up to PCM_MAX_WAITING more connections wait
+// unread and play next, so a sender opening one connection per clip gets
+// gap-free playback. No auth: see PROTOCOL.md.
 static WiFiServer pcmServer(PCM_PORT);
 static WiFiClient pcmClient;
+static WiFiClient pcmWaiting[PCM_MAX_WAITING];
+static uint8_t pcmWaitCount = 0;
 static bool pcmActive = false;    // a stream is connected
 static bool pcmDraining = false;  // stream closed, its audio still playing
 static uint32_t pcmLastData = 0;
 static bool pcmHasCarry = false;  // odd byte left over from the last read
 static uint8_t pcmCarry = 0;
 static uint8_t pcmBuf[1024];
+static uint32_t pcmStreams = 0, pcmRefused = 0;
 static bool hubStream = false;    // hub is between play_start and play_done
+static void pcmClose(bool drain);
 
 // HTTP status endpoint on port 80. Not running while the Wi-Fi setup portal is
 // open, because the portal's own web server needs that port.
@@ -295,11 +301,8 @@ static void handleCommand(JsonDocument &cmd) {
     playEndPending = true;
 
   } else if (strcmp(type, "stop") == 0) {
-    // Stops everything, a PCM stream included.
-    if (pcmActive) {
-      pcmClient.stop();
-      pcmActive = false;
-    }
+    // Stops everything: a PCM stream and any connections waiting behind it.
+    pcmClose(false);
     pcmDraining = false;
     audio::flushSpeaker();
     playEndPending = false;
@@ -493,12 +496,43 @@ static void pumpReports() {
 // ---------------------------------------------------------------------------
 // raw PCM stream and HTTP status
 // ---------------------------------------------------------------------------
+static void pcmStart(WiFiClient c) {
+  pcmClient = c;
+  pcmClient.setNoDelay(true);
+  pcmActive = true;
+  pcmDraining = false;
+  pcmHasCarry = false;
+  pcmLastData = millis();
+  pcmStreams++;
+  if (audio::speakerRate() != PCM_RATE) {
+    audio::flushSpeaker();
+    audio::setSpeakerRate(PCM_RATE);
+  }
+  leds::setMode(leds::SPEAKING);
+}
+
+static void pcmDropWaiting() {
+  for (uint8_t i = 0; i < pcmWaitCount; i++) pcmWaiting[i].stop();
+  pcmWaitCount = 0;
+}
+
+// drain = the sender finished: play out what's queued, and start the next waiting
+// connection straight away so back-to-back clips play without a gap. Otherwise
+// stop now and drop any waiting connections too.
 static void pcmClose(bool drain) {
   pcmClient.stop();
   pcmActive = false;
   pcmHasCarry = false;
+  if (drain && pcmWaitCount > 0) {
+    WiFiClient next = pcmWaiting[0];
+    for (uint8_t i = 1; i < pcmWaitCount; i++) pcmWaiting[i - 1] = pcmWaiting[i];
+    pcmWaiting[--pcmWaitCount] = WiFiClient();
+    pcmStart(next);
+    return;
+  }
   pcmDraining = drain;
   if (!drain) {
+    pcmDropWaiting();
     audio::flushSpeaker();
     leds::setMode(leds::IDLE);
   }
@@ -507,20 +541,18 @@ static void pcmClose(bool drain) {
 static void pumpPcm() {
   if (pcmServer.hasClient()) {
     WiFiClient c = pcmServer.available();
-    if (pcmActive || hubStream) {
-      c.stop();  // one stream at a time; the hub's playback isn't interrupted
+    if (hubStream) {
+      c.stop();  // the hub's playback isn't interrupted
+      pcmRefused++;
+    } else if (!pcmActive) {
+      pcmStart(c);
+    } else if (pcmWaitCount < PCM_MAX_WAITING) {
+      // Left unread until the current stream ends, so TCP flow control holds
+      // the sender back meanwhile.
+      pcmWaiting[pcmWaitCount++] = c;
     } else {
-      pcmClient = c;
-      pcmClient.setNoDelay(true);
-      pcmActive = true;
-      pcmDraining = false;
-      pcmHasCarry = false;
-      pcmLastData = millis();
-      if (audio::speakerRate() != PCM_RATE) {
-        audio::flushSpeaker();
-        audio::setSpeakerRate(PCM_RATE);
-      }
-      leds::setMode(leds::SPEAKING);
+      c.stop();
+      pcmRefused++;
     }
   }
 
@@ -567,6 +599,9 @@ static void handleStatus() {
   d["pcm_port"] = PCM_PORT;
   d["pcm_rate"] = PCM_RATE;
   d["busy"] = pcmActive || hubStream;
+  d["pcm_waiting"] = pcmWaitCount;
+  d["pcm_streams"] = pcmStreams;
+  d["pcm_refused"] = pcmRefused;
   String s;
   serializeJson(d, s);
   http.send(200, "application/json", s);

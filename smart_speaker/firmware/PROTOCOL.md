@@ -130,25 +130,38 @@ through the speaker or read its status. The hub WebSocket above keeps its token.
   little-endian, mono, **24000 Hz** (`PCM_RATE` in `config.h`, the Kokoro TTS
   rate). There is no header. Configure PeckBoard's rate for this speaker to
   24000.
-- Close the connection at the end of the reply. The speaker plays out what it
-  has buffered, then goes idle.
+- Close the connection at the end of the clip or reply. The speaker plays out
+  what it has buffered, then goes idle.
 - The speaker reads only as fast as it can play (32 KB buffer, about 0.7 s at
   24 kHz), so TCP flow control paces the sender. Sending faster than real time
   is fine; nothing is dropped.
-- One stream at a time. A second connection, or one made while the hub is
-  playing (between `play_start` and `play_done`), is closed immediately.
+- **Use one connection per reply** and send the clips one after another on it.
+  That is the only way to guarantee gap-free playback.
+- One stream plays at a time. Up to 2 more connections are accepted and wait,
+  unread, in the order they arrived; each starts the moment the one before it
+  closes, with no gap. A connection beyond those 2, or one made while the hub
+  is playing (between `play_start` and `play_done`), is closed immediately:
+  treat that as busy and retry. The queue can't be deeper: each waiting
+  connection pins Wi-Fi receive buffers, and at 6-8 waiting the playing stream
+  stalls and `/status` stops answering. A sender that opens one connection per
+  clip, with a socket buffer that swallows short clips whole, races ahead and
+  gets refused after 2.
 - While a stream is connected the hub's speaker frames are ignored and its
-  `play_start` gets `error`. The hub's `stop` ends the stream.
+  `play_start` gets `error`. The hub's `stop` ends the stream and drops the
+  waiting connections.
 - A connection that sends nothing for 10 s is closed.
 - The LED ring shows `speaking` during the stream and returns to `idle` after.
 
 ## HTTP status (port 80)
 
 `GET http://<speaker>/status` →
-`200 {"ok":true,"volume":60,"name":"…","fw":"0.2.0","pcm_port":8081,"pcm_rate":24000,"busy":false}`.
-`busy` is true while a PCM stream or hub playback is in progress. Any other path
+`200 {"ok":true,"volume":60,"name":"…","fw":"0.2.1","pcm_port":8081,"pcm_rate":24000,"busy":false,"pcm_waiting":0,"pcm_streams":12,"pcm_refused":0}`.
+`busy` is true while a PCM stream or hub playback is in progress. `pcm_waiting`
+is the number of queued connections; `pcm_streams` and `pcm_refused` count
+streams played and connections turned away since boot. Any other path
 returns 404. Not available while the Wi-Fi setup portal is open, because the
 portal uses port 80.
+
 # USB serial: Improv and settings
 
 The USB port runs at **115200 baud, 8N1**. Three things share it: log output,

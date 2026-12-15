@@ -1,6 +1,6 @@
 #pragma once
 
-#define FW_VERSION "0.2.0"
+#define FW_VERSION "0.2.1"
 #define FW_NAME "Round speaker"  // Improv firmware name; matches the ESP Web Tools manifest
 #define PROJECT_ID "speaker"     // "project" in the serial settings protocol
 #define HW_NAME "ESP32"
@@ -47,6 +47,12 @@
 #define PCM_PORT 8081
 #define PCM_RATE 24000              // Kokoro TTS output rate; set PeckBoard to match
 #define PCM_IDLE_TIMEOUT_MS 10000   // drop a stream that sends nothing for this long
+// Connections that wait (unread) behind the playing one, for senders that open
+// one connection per clip. Kept at 2 on purpose: each waiting connection holds
+// about 4 received packets in the Wi-Fi driver's ~32 RX buffers, and at 6-8
+// waiting the buffers run out, so the playing stream stalls (gaps) and /status
+// stops answering. Tested on hardware with 2 and 8.
+#define PCM_MAX_WAITING 2
 #define MDNS_SERVICE "roundspk"     // advertised as _roundspk._tcp
 #define AUTH_TIMEOUT_MS 5000        // client must send hello+token within this
 #define STATUS_INTERVAL_MS 5000
