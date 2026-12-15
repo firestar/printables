@@ -102,7 +102,9 @@ link has been used in the last 60 s. Then it reopens the portal instead, so a
 browser session isn't cut off.
 ## First boot
 
-1. The ring shows a white comet while booting.
+1. The ring shows a white comet while booting, and the speaker plays a short
+   four-note jingle. The jingle only plays after a real power-on or a press of
+   the EN button, not after an update, a software restart or a crash.
 2. With no saved Wi-Fi, the ring breathes amber and the ESP32 opens an access
    point named `roundspk-xxxx-setup`. Connect to it and the setup page opens.
    Pick your network, and optionally set a device name and a hub token. The token

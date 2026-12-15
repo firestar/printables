@@ -12,6 +12,7 @@
 #include <WebServer.h>
 #include <WebSocketsServer.h>
 #include <WiFi.h>
+#include <esp_system.h>
 #include <WiFiManager.h>
 #include <esp_wifi.h>
 #include <improv.h>
@@ -628,6 +629,36 @@ static void stopHttp() {
 // ---------------------------------------------------------------------------
 // setup
 // ---------------------------------------------------------------------------
+// Power-on jingle: four rising notes (C5 E5 G5 C6), about 0.75 s, queued into the
+// speaker ring in one go (it fits: ~24 KB of the 32 KB). Only after a real
+// power-on or EN-button reset, not after OTA, software restarts or crashes, so a
+// speaker that restarts on its own stays quiet. Plays at the stored volume.
+static void playBootJingle() {
+  if (esp_reset_reason() != ESP_RST_POWERON) return;
+  static const float NOTES[] = {523.25f, 659.25f, 783.99f, 1046.50f};
+  static const float SECS[] = {0.14f, 0.14f, 0.14f, 0.33f};
+  const float rate = (float)audio::speakerRate();
+  int16_t buf[256];
+  size_t fill = 0;
+  for (int k = 0; k < 4; k++) {
+    const size_t n = (size_t)(SECS[k] * rate);
+    const float w = 2.f * PI * NOTES[k] / rate;
+    for (size_t i = 0; i < n; i++) {
+      const float t = i / rate;
+      float env = expf(-t * (k == 3 ? 7.f : 9.f));       // plucked decay
+      if (t < 0.004f) env *= t / 0.004f;                  // 4 ms attack, no click
+      const size_t left = n - i;
+      if (left < 64) env *= left / 64.f;                  // release, no click
+      const float s = sinf(w * i) + 0.3f * sinf(2.f * w * i);
+      buf[fill++] = (int16_t)(7500.f * env * s);
+      if (fill == 256) {
+        audio::pushSpeaker(reinterpret_cast<const uint8_t *>(buf), sizeof(buf));
+        fill = 0;
+      }
+    }
+  }
+  if (fill) audio::pushSpeaker(reinterpret_cast<const uint8_t *>(buf), fill * sizeof(int16_t));
+}
 static void loadPrefs() {
   prefs.begin("roundspk", false);
   uint64_t mac = ESP.getEfuseMac();
@@ -925,6 +956,8 @@ void setup() {
   if (!audio::begin()) {
     Serial.println("audio init failed");
     leds::setMode(leds::ERROR_BLINK);
+  } else {
+    playBootJingle();
   }
   startWifi();
 }

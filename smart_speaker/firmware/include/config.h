@@ -1,6 +1,6 @@
 #pragma once
 
-#define FW_VERSION "0.2.1"
+#define FW_VERSION "0.2.2"
 #define FW_NAME "Round speaker"  // Improv firmware name; matches the ESP Web Tools manifest
 #define PROJECT_ID "speaker"     // "project" in the serial settings protocol
 #define HW_NAME "ESP32"
