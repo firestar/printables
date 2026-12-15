@@ -1,6 +1,6 @@
 # Round speaker protocols
 
-This file has the hub protocol (v1) and, [further down](#usb-serial-improv-and-settings), the USB serial protocols used by the browser.
+This file has the hub protocol (v1), the [raw PCM stream and HTTP status](#raw-pcm-stream-and-http-status) used by PeckBoard, and, [further down](#usb-serial-improv-and-settings), the USB serial protocols used by the browser.
 
 # Round speaker ↔ hub protocol (v1)
 
@@ -16,6 +16,7 @@ mDNS service `_roundspk._tcp`, port `8080`. TXT records:
 | `id` | `roundspk-xxxx` (stable, from MAC) |
 | `name` | friendly name |
 | `fw` | firmware version |
+| `pcm` | raw PCM stream port (`8081`), see below |
 | `auth` | `1` if a token is required |
 
 Endpoint: `ws://<ip or roundspk-xxxx.local>:8080/`
@@ -52,12 +53,11 @@ Mic frames carry 512 samples per channel (32 ms). Keep speaker frames at
 | `ping` | `id`? | → `pong {id, t}` |
 | `get_state` | | → `state` |
 | `mic` | `enable` bool, `channels` 1/2, `gain_db` −20..40, `duck` bool | start/stop mic streaming. With `duck` set, mic frames are dropped while audio is playing (no echo canceller on the device). → `state` |
-| `play_start` | `rate` 8000–48000 | prepare playback (flushes if the rate changes) → `play_ready {rate, free}` |
+| `play_start` | `rate` 8000–48000 | prepare playback (flushes if the rate changes) → `play_ready {rate, free}`, or `error` `busy: PCM stream playing` while a raw PCM stream is connected |
 | *(binary `0x02` frames)* | | audio data |
 | `play_end` | | no more data. The speaker plays out its buffer, then sends `play_done {stopped:false}` |
-| `stop` | | flush immediately → `play_done {stopped:true}` |
+| `stop` | | flush immediately, and close a raw PCM stream if one is playing → `play_done {stopped:true}` |
 | `volume` | `value` 0–100 | saved to flash → `state` |
-| `led` | `mode`, `color` `[r,g,b]` or `"#rrggbb"`, `brightness` 0–255 | → `state` |
 | `led_max` | `value` 0–255 | power cap on brightness, saved → `state`. The power budget can lower what's actually applied; see `led.max_effective` |
 | `config` | `name` (1–32 bytes), `token` (up to 64 bytes) | saved, all or nothing: printable UTF-8 only, otherwise `error` and no change. Changing the token reboots the speaker (the OTA password follows the token) |
 | `wifi_reset` | | forget Wi-Fi and reboot into the setup portal |
@@ -118,6 +118,37 @@ There is no echo canceller on the device. Either use `duck` during
 playback, or run acoustic echo cancellation on the hub, using the audio it
 sent as the reference.
 
+# Raw PCM stream and HTTP status
+
+For PeckBoard, which pushes assistant replies to the speaker. Plain TCP and HTTP
+on the LAN, **no authentication**: anything on the network can play audio
+through the speaker or read its status. The hub WebSocket above keeps its token.
+
+## Raw PCM stream (TCP port 8081)
+
+- Open a TCP connection to `<speaker>:8081` and send raw PCM: signed 16-bit
+  little-endian, mono, **24000 Hz** (`PCM_RATE` in `config.h`, the Kokoro TTS
+  rate). There is no header. Configure PeckBoard's rate for this speaker to
+  24000.
+- Close the connection at the end of the reply. The speaker plays out what it
+  has buffered, then goes idle.
+- The speaker reads only as fast as it can play (32 KB buffer, about 0.7 s at
+  24 kHz), so TCP flow control paces the sender. Sending faster than real time
+  is fine; nothing is dropped.
+- One stream at a time. A second connection, or one made while the hub is
+  playing (between `play_start` and `play_done`), is closed immediately.
+- While a stream is connected the hub's speaker frames are ignored and its
+  `play_start` gets `error`. The hub's `stop` ends the stream.
+- A connection that sends nothing for 10 s is closed.
+- The LED ring shows `speaking` during the stream and returns to `idle` after.
+
+## HTTP status (port 80)
+
+`GET http://<speaker>/status` →
+`200 {"ok":true,"volume":60,"name":"…","fw":"0.2.0","pcm_port":8081,"pcm_rate":24000,"busy":false}`.
+`busy` is true while a PCM stream or hub playback is in progress. Any other path
+returns 404. Not available while the Wi-Fi setup portal is open, because the
+portal uses port 80.
 # USB serial: Improv and settings
 
 The USB port runs at **115200 baud, 8N1**. Three things share it: log output,

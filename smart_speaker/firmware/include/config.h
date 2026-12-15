@@ -1,6 +1,6 @@
 #pragma once
 
-#define FW_VERSION "0.1.0"
+#define FW_VERSION "0.2.0"
 #define FW_NAME "Round speaker"  // Improv firmware name; matches the ESP Web Tools manifest
 #define PROJECT_ID "speaker"     // "project" in the serial settings protocol
 #define HW_NAME "ESP32"
@@ -43,6 +43,10 @@
 
 // ---- network ----------------------------------------------------------------
 #define WS_PORT 8080
+// Raw PCM stream (PeckBoard): plain TCP, s16le mono at PCM_RATE, no auth.
+#define PCM_PORT 8081
+#define PCM_RATE 24000              // Kokoro TTS output rate; set PeckBoard to match
+#define PCM_IDLE_TIMEOUT_MS 10000   // drop a stream that sends nothing for this long
 #define MDNS_SERVICE "roundspk"     // advertised as _roundspk._tcp
 #define AUTH_TIMEOUT_MS 5000        // client must send hello+token within this
 #define STATUS_INTERVAL_MS 5000

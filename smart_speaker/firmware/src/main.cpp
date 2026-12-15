@@ -9,6 +9,7 @@
 #include <ArduinoOTA.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
+#include <WebServer.h>
 #include <WebSocketsServer.h>
 #include <WiFi.h>
 #include <WiFiManager.h>
@@ -61,6 +62,24 @@ static uint32_t lastStatus = 0, lastBufReport = 0;
 
 // mic frame assembly: [FRAME_MIC][PCM16LE ...]
 static uint8_t micFrame[1 + MIC_FRAME_SAMPLES * 2 * 2];
+
+// Raw PCM stream (PeckBoard): one TCP client at a time sends s16le mono at
+// PCM_RATE; it is read only as fast as the speaker ring has room, so TCP flow
+// control paces the sender. No auth: see PROTOCOL.md.
+static WiFiServer pcmServer(PCM_PORT);
+static WiFiClient pcmClient;
+static bool pcmActive = false;    // a stream is connected
+static bool pcmDraining = false;  // stream closed, its audio still playing
+static uint32_t pcmLastData = 0;
+static bool pcmHasCarry = false;  // odd byte left over from the last read
+static uint8_t pcmCarry = 0;
+static uint8_t pcmBuf[1024];
+static bool hubStream = false;    // hub is between play_start and play_done
+
+// HTTP status endpoint on port 80. Not running while the Wi-Fi setup portal is
+// open, because the portal's own web server needs that port.
+static WebServer http(80);
+static bool httpRunning = false;
 static size_t micFill = 0;
 
 // ---------------------------------------------------------------------------
@@ -201,9 +220,12 @@ static bool parseColor(JsonVariantConst v, uint8_t &r, uint8_t &g, uint8_t &b) {
 
 static void endSession() {
   audio::setMicEnabled(false);
-  audio::flushSpeaker();
   playEndPending = false;
+  hubStream = false;
   micFill = 0;
+  // A PCM stream may be playing; the hub coming or going mustn't cut it off.
+  if (pcmActive || pcmDraining) return;
+  audio::flushSpeaker();
   leds::setMode(leds::IDLE);
 }
 
@@ -249,6 +271,10 @@ static void handleCommand(JsonDocument &cmd) {
     sendState("state");
 
   } else if (strcmp(type, "play_start") == 0) {
+    if (pcmActive) {
+      sendError("busy: PCM stream playing");
+      return;
+    }
     uint32_t rate = cmd["rate"] | (uint32_t)audio::speakerRate();
     if (rate != audio::speakerRate()) {
       audio::flushSpeaker();
@@ -258,6 +284,7 @@ static void handleCommand(JsonDocument &cmd) {
       }
     }
     playEndPending = false;
+    hubStream = true;
     JsonDocument d;
     d["type"] = "play_ready";
     d["rate"] = audio::speakerRate();
@@ -268,8 +295,16 @@ static void handleCommand(JsonDocument &cmd) {
     playEndPending = true;
 
   } else if (strcmp(type, "stop") == 0) {
+    // Stops everything, a PCM stream included.
+    if (pcmActive) {
+      pcmClient.stop();
+      pcmActive = false;
+    }
+    pcmDraining = false;
     audio::flushSpeaker();
     playEndPending = false;
+    hubStream = false;
+    leds::setMode(leds::IDLE);
     JsonDocument d;
     d["type"] = "play_done";
     d["stopped"] = true;
@@ -399,6 +434,7 @@ static void onWs(uint8_t num, WStype_t type, uint8_t *payload, size_t len) {
 
     case WStype_BIN:
       if (num != client || !authed || len < 1) return;
+      if (pcmActive) return;  // the PCM stream owns the speaker
       if (payload[0] == FRAME_SPK) {
         size_t n = len - 1;
         size_t ok = audio::pushSpeaker(payload + 1, n);
@@ -446,11 +482,112 @@ static void pumpReports() {
   }
   if (playEndPending && !audio::speakerActive()) {
     playEndPending = false;
+    hubStream = false;
     JsonDocument d;
     d["type"] = "play_done";
     d["stopped"] = false;
     sendJson(d);
   }
+}
+
+// ---------------------------------------------------------------------------
+// raw PCM stream and HTTP status
+// ---------------------------------------------------------------------------
+static void pcmClose(bool drain) {
+  pcmClient.stop();
+  pcmActive = false;
+  pcmHasCarry = false;
+  pcmDraining = drain;
+  if (!drain) {
+    audio::flushSpeaker();
+    leds::setMode(leds::IDLE);
+  }
+}
+
+static void pumpPcm() {
+  if (pcmServer.hasClient()) {
+    WiFiClient c = pcmServer.available();
+    if (pcmActive || hubStream) {
+      c.stop();  // one stream at a time; the hub's playback isn't interrupted
+    } else {
+      pcmClient = c;
+      pcmClient.setNoDelay(true);
+      pcmActive = true;
+      pcmDraining = false;
+      pcmHasCarry = false;
+      pcmLastData = millis();
+      if (audio::speakerRate() != PCM_RATE) {
+        audio::flushSpeaker();
+        audio::setSpeakerRate(PCM_RATE);
+      }
+      leds::setMode(leds::SPEAKING);
+    }
+  }
+
+  if (pcmActive) {
+    const int avail = pcmClient.available();
+    if (avail > 0) {
+      pcmLastData = millis();
+      const size_t off = pcmHasCarry ? 1 : 0;
+      size_t room = audio::speakerFree();
+      if (room > sizeof(pcmBuf)) room = sizeof(pcmBuf);
+      if (room >= 2) {
+        size_t want = room - off;
+        if (want > (size_t)avail) want = (size_t)avail;
+        if (off) pcmBuf[0] = pcmCarry;
+        const int got = pcmClient.read(pcmBuf + off, want);
+        if (got > 0) {
+          const size_t total = off + (size_t)got;
+          const size_t even = total & ~(size_t)1;
+          pcmHasCarry = total & 1;
+          if (pcmHasCarry) pcmCarry = pcmBuf[total - 1];
+          const size_t ok = audio::pushSpeaker(pcmBuf, even);
+          if (ok < even) spkOverflowBytes += even - ok;
+        }
+      }
+    } else if (!pcmClient.connected()) {
+      pcmClose(true);  // sender finished: let the queued audio play out
+    } else if (millis() - pcmLastData > PCM_IDLE_TIMEOUT_MS) {
+      pcmClose(true);
+    }
+  }
+
+  if (pcmDraining && !audio::speakerActive()) {
+    pcmDraining = false;
+    if (!hubStream) leds::setMode(leds::IDLE);
+  }
+}
+
+static void handleStatus() {
+  JsonDocument d;
+  d["ok"] = true;
+  d["volume"] = audio::volume();
+  d["name"] = settings.name.c_str();
+  d["fw"] = FW_VERSION;
+  d["pcm_port"] = PCM_PORT;
+  d["pcm_rate"] = PCM_RATE;
+  d["busy"] = pcmActive || hubStream;
+  String s;
+  serializeJson(d, s);
+  http.send(200, "application/json", s);
+}
+
+static void startHttp() {
+  if (httpRunning) return;
+  static bool routes = false;
+  if (!routes) {
+    http.on("/status", HTTP_GET, handleStatus);
+    http.onNotFound([]() { http.send(404, "text/plain", "not found\n"); });
+    routes = true;
+  }
+  http.begin();
+  httpRunning = true;
+}
+
+static void stopHttp() {
+  if (!httpRunning) return;
+  http.close();
+  httpRunning = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -481,6 +618,8 @@ static void startServices() {
     MDNS.addServiceTxt(MDNS_SERVICE, "tcp", "name", settings.name.c_str());
     MDNS.addServiceTxt(MDNS_SERVICE, "tcp", "fw", FW_VERSION);
     MDNS.addServiceTxt(MDNS_SERVICE, "tcp", "auth", settings.token.empty() ? "0" : "1");
+    MDNS.addServiceTxt(MDNS_SERVICE, "tcp", "pcm", String(PCM_PORT).c_str());
+    MDNS.addService("http", "tcp", 80);
   }
 
   ArduinoOTA.setHostname(hostName.c_str());
@@ -497,6 +636,8 @@ static void startServices() {
   ws.begin();
   ws.onEvent(onWs);
   ws.enableHeartbeat(15000, 3000, 2);  // drop dead hubs
+  pcmServer.begin();
+  pcmServer.setNoDelay(true);
   servicesStarted = true;
 }
 
@@ -513,6 +654,7 @@ static void setNetState(NetState s) {
 }
 
 static void enterPortal() {
+  stopHttp();  // the portal serves port 80
   String ap = hostName + "-setup";
   wm.startConfigPortal(ap.c_str());
   setNetState(NetState::PORTAL);
@@ -556,6 +698,7 @@ static void startWifi() {
 static void goOnline() {
   WiFi.setSleep(false);  // modem sleep adds latency/jitter to audio
   if (!servicesStarted) startServices();
+  startHttp();
   leds::setMode(leds::IDLE);
   setNetState(NetState::ONLINE);
   Serial.printf("ready: ws://%s:%d/  (%s.local)\n", WiFi.localIP().toString().c_str(), WS_PORT,
@@ -771,6 +914,8 @@ void loop() {
     }
     pumpMic();
     pumpReports();
+    pumpPcm();
+    if (httpRunning) http.handleClient();
   }
   delay(1);
 }

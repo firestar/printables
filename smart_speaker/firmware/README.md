@@ -11,6 +11,7 @@ and text-to-speech all run on the hub.
 
 - Wiring: [`../electronics/WIRING.md`](../electronics/WIRING.md)
 - Protocols for the hub and the USB settings link: [`PROTOCOL.md`](PROTOCOL.md)
+- PeckBoard replies: raw PCM over TCP port 8081 (s16le mono, 24 kHz) and `GET /status` on port 80, both **without auth**. See [`PROTOCOL.md`](PROTOCOL.md#raw-pcm-stream-and-http-status)
 - Test hub: [`tools/hub_test.py`](tools/hub_test.py)
 - No hardware yet? [`tools/mock_speaker.py`](tools/mock_speaker.py) implements the same protocol in Python, so you can build the hub against it
 
