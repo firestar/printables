@@ -23,7 +23,7 @@ static volatile uint32_t modeAt = 0;  // millis() when the current mode was set
 
 static const char *NAMES[MODE_COUNT] = {"off",      "boot",     "setup",  "idle",  "listening",
                                         "thinking", "speaking", "error",  "solid", "rainbow",
-                                        "wake"};
+                                        "wake",     "music"};
 
 static inline uint8_t sc(uint8_t a, uint8_t b) { return ((uint16_t)a * b + 255) >> 8; }
 
@@ -127,6 +127,24 @@ static void render(uint32_t t) {
         // Increasing index is clockwise when LED_CLOCKWISE is 1; otherwise mirror.
         const int j = LED_CLOCKWISE ? i : n - 1 - i;
         strip.setPixelColor(j, shade(c, comet(i, pos, len, n)));
+      }
+      break;
+    }
+    case MUSIC: {
+      // Media playing: a rainbow turns around the ring (LED_MUSIC_TURN_MS per turn)
+      // and its brightness follows the sound: fast attack, slower release, and a
+      // floor so the ring never goes dark between beats.
+      static float env = 0;
+      float lvl = audio::speakerLevel() * LED_MUSIC_GAIN;
+      if (lvl > 1.f) lvl = 1.f;
+      env = lvl > env ? env + (lvl - env) * 0.7f : env * LED_MUSIC_RELEASE;
+      const uint8_t b = (uint8_t)(LED_MUSIC_FLOOR + (255 - LED_MUSIC_FLOOR) * env);
+      const uint16_t base = (uint16_t)((uint64_t)t * 65536ULL / LED_MUSIC_TURN_MS);
+      for (int i = 0; i < n; i++) {
+        const int j = LED_CLOCKWISE ? i : n - 1 - i;
+        // Hue falls with the index, so the colours travel towards higher indices.
+        uint32_t h = Adafruit_NeoPixel::ColorHSV((uint16_t)(base - (uint16_t)(i * 65536L / n)));
+        strip.setPixelColor(j, shade(Adafruit_NeoPixel::gamma32(h), b));
       }
       break;
     }

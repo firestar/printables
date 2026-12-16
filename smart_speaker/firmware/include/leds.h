@@ -17,6 +17,7 @@ enum Mode : uint8_t {
   SOLID,      // steady colour
   RAINBOW,
   WAKE,       // "now listening": fast spin for LED_WAKE_MS, then becomes LISTENING
+  MUSIC,      // media playing: turning rainbow, brightness follows the sound
   MODE_COUNT
 };
 

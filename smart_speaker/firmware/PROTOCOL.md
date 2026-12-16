@@ -64,8 +64,9 @@ Mic frames carry 512 samples per channel (32 ms). Keep speaker frames at
 | `reboot` | | |
 
 LED modes: `off`, `idle`, `wake`, `listening` (follows mic level), `thinking`,
-`speaking` (follows output level), `error`, `solid`, `rainbow`. The speaker
-also uses `boot` and `setup` itself.
+`speaking` (follows output level), `music` (rainbow turning, brightness follows
+output level), `error`, `solid`, `rainbow`. The speaker also uses `boot` and
+`setup` itself, and sets `music` for streams on the media port.
 
 `wake` is the "now listening" cue: a bright comet makes two fast clockwise
 turns in 0.7 s, then the ring switches to `listening` by itself. Send it the
@@ -156,13 +157,21 @@ through the speaker or read its status. The hub WebSocket above keeps its token.
 - A connection that sends nothing for 10 s is closed.
 - The LED ring shows `speaking` during the stream and returns to `idle` after.
 
+### Media port (TCP port 8082)
+
+The same stream, for music and other media: identical format and rules, and it
+shares the queue with port 8081 (one plays, two wait, across both ports). The
+only difference is the ring: it shows `music` (a rainbow turning about once a
+second, brightness following the sound) instead of `speaking`. Send assistant
+speech to 8081 and media to 8082, and the two stay distinguishable. No hub
+connection is needed.
+
 ## HTTP status (port 80)
 
 `GET http://<speaker>/status` →
-`200 {"ok":true,"volume":60,"name":"…","fw":"0.2.1","pcm_port":8081,"pcm_rate":24000,"busy":false,"pcm_waiting":0,"pcm_streams":12,"pcm_refused":0}`.
-`busy` is true while a PCM stream or hub playback is in progress. `pcm_waiting`
-is the number of queued connections; `pcm_streams` and `pcm_refused` count
-streams played and connections turned away since boot. Any other path
+`200 {"ok":true,"volume":60,"name":"…","fw":"0.2.4","pcm_port":8081,"pcm_media_port":8082,"media":false,"pcm_rate":24000,"busy":false,"pcm_waiting":0,"pcm_streams":12,"pcm_refused":0}`.
+`busy` is true while a PCM stream or hub playback is in progress, and `media`
+while the playing stream came in on the media port. `pcm_waiting`
 returns 404. Not available while the Wi-Fi setup portal is open, because the
 portal uses port 80.
 

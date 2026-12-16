@@ -71,7 +71,10 @@ static uint8_t micFrame[1 + MIC_FRAME_SAMPLES * 2 * 2];
 // gap-free playback. No auth: see PROTOCOL.md.
 static WiFiServer pcmServer(PCM_PORT);
 static WiFiClient pcmClient;
+static WiFiServer mediaServer(PCM_MEDIA_PORT);  // same stream, "music" ring look
 static WiFiClient pcmWaiting[PCM_MAX_WAITING];
+static bool pcmWaitMedia[PCM_MAX_WAITING];
+static bool pcmMedia = false;     // the playing stream came in on the media port
 static uint8_t pcmWaitCount = 0;
 static bool pcmActive = false;    // a stream is connected
 static bool pcmDraining = false;  // stream closed, its audio still playing
@@ -497,10 +500,13 @@ static void pumpReports() {
 // ---------------------------------------------------------------------------
 // raw PCM stream and HTTP status
 // ---------------------------------------------------------------------------
-static void pcmStart(WiFiClient c) {
+// media = the stream came in on the media port: the ring shows the "music" look
+// (rainbow following the sound) instead of the plain "speaking" look.
+static void pcmStart(WiFiClient c, bool media) {
   pcmClient = c;
   pcmClient.setNoDelay(true);
   pcmActive = true;
+  pcmMedia = media;
   pcmDraining = false;
   pcmHasCarry = false;
   pcmLastData = millis();
@@ -509,7 +515,7 @@ static void pcmStart(WiFiClient c) {
     audio::flushSpeaker();
     audio::setSpeakerRate(PCM_RATE);
   }
-  leds::setMode(leds::SPEAKING);
+  leds::setMode(media ? leds::MUSIC : leds::SPEAKING);
 }
 
 static void pcmDropWaiting() {
@@ -526,9 +532,13 @@ static void pcmClose(bool drain) {
   pcmHasCarry = false;
   if (drain && pcmWaitCount > 0) {
     WiFiClient next = pcmWaiting[0];
-    for (uint8_t i = 1; i < pcmWaitCount; i++) pcmWaiting[i - 1] = pcmWaiting[i];
+    const bool nextMedia = pcmWaitMedia[0];
+    for (uint8_t i = 1; i < pcmWaitCount; i++) {
+      pcmWaiting[i - 1] = pcmWaiting[i];
+      pcmWaitMedia[i - 1] = pcmWaitMedia[i];
+    }
     pcmWaiting[--pcmWaitCount] = WiFiClient();
-    pcmStart(next);
+    pcmStart(next, nextMedia);
     return;
   }
   pcmDraining = drain;
@@ -539,24 +549,29 @@ static void pcmClose(bool drain) {
   }
 }
 
-static void pumpPcm() {
-  if (pcmServer.hasClient()) {
-    WiFiClient c = pcmServer.available();
-    if (hubStream) {
-      c.stop();  // the hub's playback isn't interrupted
-      pcmRefused++;
-    } else if (!pcmActive) {
-      pcmStart(c);
-    } else if (pcmWaitCount < PCM_MAX_WAITING) {
-      // Left unread until the current stream ends, so TCP flow control holds
-      // the sender back meanwhile.
-      pcmWaiting[pcmWaitCount++] = c;
-    } else {
-      c.stop();
-      pcmRefused++;
-    }
+// Takes a new connection from the speech port (media = false) or the media port.
+static void pcmAccept(WiFiServer &server, bool media) {
+  if (!server.hasClient()) return;
+  WiFiClient c = server.available();
+  if (hubStream) {
+    c.stop();  // the hub's playback isn't interrupted
+    pcmRefused++;
+  } else if (!pcmActive) {
+    pcmStart(c, media);
+  } else if (pcmWaitCount < PCM_MAX_WAITING) {
+    // Left unread until the current stream ends, so TCP flow control holds
+    // the sender back meanwhile.
+    pcmWaitMedia[pcmWaitCount] = media;
+    pcmWaiting[pcmWaitCount++] = c;
+  } else {
+    c.stop();
+    pcmRefused++;
   }
+}
 
+static void pumpPcm() {
+  pcmAccept(pcmServer, false);
+  pcmAccept(mediaServer, true);
   if (pcmActive) {
     const int avail = pcmClient.available();
     if (avail > 0) {
@@ -598,6 +613,8 @@ static void handleStatus() {
   d["name"] = settings.name.c_str();
   d["fw"] = FW_VERSION;
   d["pcm_port"] = PCM_PORT;
+  d["pcm_media_port"] = PCM_MEDIA_PORT;
+  d["media"] = pcmActive && pcmMedia;
   d["pcm_rate"] = PCM_RATE;
   d["busy"] = pcmActive || hubStream;
   d["pcm_waiting"] = pcmWaitCount;
@@ -704,6 +721,8 @@ static void startServices() {
   ws.enableHeartbeat(15000, 3000, 2);  // drop dead hubs
   pcmServer.begin();
   pcmServer.setNoDelay(true);
+  mediaServer.begin();
+  mediaServer.setNoDelay(true);
   servicesStarted = true;
 }
 

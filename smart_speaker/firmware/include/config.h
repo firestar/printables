@@ -1,6 +1,6 @@
 #pragma once
 
-#define FW_VERSION "0.2.3"
+#define FW_VERSION "0.2.4"
 #define FW_NAME "Round speaker"  // Improv firmware name; matches the ESP Web Tools manifest
 #define PROJECT_ID "speaker"     // "project" in the serial settings protocol
 #define HW_NAME "ESP32"
@@ -47,11 +47,20 @@
 // 1 if the strip's LED numbers go clockwise seen from the front; 0 mirrors the
 // wake spin for a strip mounted the other way round.
 #define LED_CLOCKWISE 1
+// "music" look (media playing): a rainbow turns once per LED_MUSIC_TURN_MS and
+// its brightness follows the output level between LED_MUSIC_FLOOR and 255.
+#define LED_MUSIC_TURN_MS 1000
+#define LED_MUSIC_GAIN 5.0f       // output level (RMS, 0..1) times this = full brightness
+#define LED_MUSIC_RELEASE 0.90f   // per frame at LED_FPS: about 0.25 s fall time
+#define LED_MUSIC_FLOOR 40        // of 255: never fully dark between beats
 
 // ---- network ----------------------------------------------------------------
 #define WS_PORT 8080
 // Raw PCM stream (PeckBoard): plain TCP, s16le mono at PCM_RATE, no auth.
 #define PCM_PORT 8081
+// Same stream, for media (music, video sound): the ring shows the "music" look
+// instead of "speaking". Shares the one-plays, two-wait queue with PCM_PORT.
+#define PCM_MEDIA_PORT 8082
 #define PCM_RATE 24000              // Kokoro TTS output rate; set PeckBoard to match
 #define PCM_IDLE_TIMEOUT_MS 10000   // drop a stream that sends nothing for this long
 // Connections that wait (unread) behind the playing one, for senders that open
