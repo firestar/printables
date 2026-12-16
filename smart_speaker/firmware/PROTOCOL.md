@@ -57,7 +57,7 @@ Mic frames carry 512 samples per channel (32 ms). Keep speaker frames at
 | *(binary `0x02` frames)* | | audio data |
 | `play_end` | | no more data. The speaker plays out its buffer, then sends `play_done {stopped:false}` |
 | `stop` | | flush immediately, and close a raw PCM stream if one is playing → `play_done {stopped:true}` |
-| `volume` | `value` 0–100 | saved to flash → `state` |
+| `volume` | `value` (or `level`) 0–100 | applies at once to whatever is playing, saved to flash 1.5 s after the last change → `state`. Also available without a hub connection as `POST /volume`, see below |
 | `led_max` | `value` 0–255 | power cap on brightness, saved → `state`. The power budget can lower what's actually applied; see `led.max_effective` |
 | `config` | `name` (1–32 bytes), `token` (up to 64 bytes) | saved, all or nothing: printable UTF-8 only, otherwise `error` and no change. Changing the token reboots the speaker (the OTA password follows the token) |
 | `wifi_reset` | | forget Wi-Fi and reboot into the setup portal |
@@ -171,9 +171,24 @@ connection is needed.
 `GET http://<speaker>/status` →
 `200 {"ok":true,"volume":60,"name":"…","fw":"0.2.4","pcm_port":8081,"pcm_media_port":8082,"media":false,"pcm_rate":24000,"busy":false,"pcm_waiting":0,"pcm_streams":12,"pcm_refused":0}`.
 `busy` is true while a PCM stream or hub playback is in progress, and `media`
-while the playing stream came in on the media port. `pcm_waiting`
-returns 404. Not available while the Wi-Fi setup portal is open, because the
-portal uses port 80.
+while the playing stream came in on the media port. `pcm_waiting` is the number
+of queued connections; `pcm_streams` and `pcm_refused` count streams played and
+connections turned away since boot. `volume` is the speaker's own volume. Any
+other path returns 404. Not available while the Wi-Fi setup portal is open,
+because the portal uses port 80.
+
+## HTTP volume (port 80)
+
+`POST http://<speaker>/volume` with body `{"volume": 0-100}` (`level` is accepted
+as the key too, as is `?volume=N` in the URL) → `200 {"ok":true,"volume":N}`,
+or `400` if the value is missing or out of range. No authentication.
+
+The change applies within about 20 ms to whatever is playing: both PCM ports,
+the hub's audio and the boot jingle all pass through the same volume stage. It
+is saved to flash 1.5 s after the last change, so dragging a slider doesn't
+wear the flash, and it survives a restart. The curve is perceptual (square
+law): 50 is about a quarter of the amplitude of 100. The hub command
+`{"type":"volume","value":N}` does the same.
 
 # USB serial: Improv and settings
 

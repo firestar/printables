@@ -1,6 +1,6 @@
 #pragma once
 
-#define FW_VERSION "0.2.4"
+#define FW_VERSION "0.2.5"
 #define FW_NAME "Round speaker"  // Improv firmware name; matches the ESP Web Tools manifest
 #define PROJECT_ID "speaker"     // "project" in the serial settings protocol
 #define HW_NAME "ESP32"
@@ -26,6 +26,7 @@
 #define SPK_DEFAULT_RATE 16000    // Hz, hub can change it per stream
 #define SPK_RING_BYTES (32 * 1024) // ~1 s at 16 kHz mono 16-bit
 #define VOLUME_DEFAULT 60          // %
+#define VOLUME_SAVE_DELAY_MS 1500  // save to flash once the volume stops changing
 
 // ---- LEDs -------------------------------------------------------------------
 // LED count and max brightness are stored settings; these are their defaults.

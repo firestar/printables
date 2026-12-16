@@ -206,6 +206,22 @@ static void sendState(const char *type) {
   sendJson(d);
 }
 
+// Volume changes apply at once to whatever is playing (the speaker task scales
+// samples as it sends them to the amp). The flash write is put off until the
+// value has been still for a moment, so dragging a slider doesn't wear the flash.
+static bool volDirty = false;
+static uint32_t volDirtyAt = 0;
+static void setVolume(int v) {
+  audio::setVolume((uint8_t)constrain(v, 0, 100));
+  volDirty = true;
+  volDirtyAt = millis();
+}
+static void saveVolumeIfDue() {
+  if (!volDirty || millis() - volDirtyAt < VOLUME_SAVE_DELAY_MS) return;
+  volDirty = false;
+  if (prefs.getUChar("volume", 255) != audio::volume()) prefs.putUChar("volume", audio::volume());
+}
+
 static bool parseColor(JsonVariantConst v, uint8_t &r, uint8_t &g, uint8_t &b) {
   if (v.is<JsonArrayConst>()) {
     JsonArrayConst a = v.as<JsonArrayConst>();
@@ -318,9 +334,8 @@ static void handleCommand(JsonDocument &cmd) {
     sendJson(d);
 
   } else if (strcmp(type, "volume") == 0) {
-    int v = cmd["value"] | (int)audio::volume();
-    audio::setVolume((uint8_t)constrain(v, 0, 100));
-    prefs.putUChar("volume", audio::volume());
+    int v = cmd["value"] | (cmd["level"] | (int)audio::volume());
+    setVolume(v);
     sendState("state");
 
   } else if (strcmp(type, "led") == 0) {
@@ -625,11 +640,35 @@ static void handleStatus() {
   http.send(200, "application/json", s);
 }
 
+// POST /volume  {"volume": 0-100}  (also accepts ?volume=N or a form field).
+// Takes effect within about 20 ms on whatever is playing; no auth, like /status.
+static void handleVolume() {
+  int v = -1;
+  if (http.hasArg("plain")) {
+    JsonDocument body;
+    if (!deserializeJson(body, http.arg("plain"))) v = body["volume"] | (body["level"] | -1);
+  }
+  if (v < 0 && http.hasArg("volume")) v = http.arg("volume").toInt();
+  if (v < 0 || v > 100) {
+    http.send(400, "application/json", "{\"ok\":false,\"error\":\"volume must be 0-100\"}");
+    return;
+  }
+  setVolume(v);
+  JsonDocument d;
+  d["ok"] = true;
+  d["volume"] = audio::volume();
+  String s;
+  serializeJson(d, s);
+  http.send(200, "application/json", s);
+  if (client >= 0 && authed) sendState("state");  // keep a connected hub in step
+}
+
 static void startHttp() {
   if (httpRunning) return;
   static bool routes = false;
   if (!routes) {
     http.on("/status", HTTP_GET, handleStatus);
+    http.on("/volume", HTTP_POST, handleVolume);
     http.onNotFound([]() { http.send(404, "text/plain", "not found\n"); });
     routes = true;
   }
@@ -1002,6 +1041,7 @@ void loop() {
     pumpMic();
     pumpReports();
     pumpPcm();
+    saveVolumeIfDue();
     if (httpRunning) http.handleClient();
   }
   delay(1);
