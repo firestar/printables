@@ -1,6 +1,6 @@
 #pragma once
 
-#define FW_VERSION "0.2.2"
+#define FW_VERSION "0.2.3"
 #define FW_NAME "Round speaker"  // Improv firmware name; matches the ESP Web Tools manifest
 #define PROJECT_ID "speaker"     // "project" in the serial settings protocol
 #define HW_NAME "ESP32"
@@ -40,6 +40,13 @@
 #define LED_POWER_BUDGET_MA 1800
 #define LED_FULL_WHITE_MA 60  // per WS2812B at full white
 #define LED_FPS 40
+// "wake" animation (now listening): a comet makes LED_WAKE_TURNS fast turns in
+// LED_WAKE_MS, then the ring switches to "listening" by itself.
+#define LED_WAKE_MS 700
+#define LED_WAKE_TURNS 2
+// 1 if the strip's LED numbers go clockwise seen from the front; 0 mirrors the
+// wake spin for a strip mounted the other way round.
+#define LED_CLOCKWISE 1
 
 // ---- network ----------------------------------------------------------------
 #define WS_PORT 8080

@@ -19,8 +19,11 @@ static volatile uint8_t curBright = 200;
 static volatile uint8_t maxBright = LED_MAX_BRIGHTNESS_DEFAULT;
 static volatile uint8_t effMax = LED_MAX_BRIGHTNESS_DEFAULT;  // maxBright within the power budget
 
+static volatile uint32_t modeAt = 0;  // millis() when the current mode was set
+
 static const char *NAMES[MODE_COUNT] = {"off",      "boot",     "setup",  "idle",  "listening",
-                                        "thinking", "speaking", "error",  "solid", "rainbow"};
+                                        "thinking", "speaking", "error",  "solid", "rainbow",
+                                        "wake"};
 
 static inline uint8_t sc(uint8_t a, uint8_t b) { return ((uint16_t)a * b + 255) >> 8; }
 
@@ -110,6 +113,23 @@ static void render(uint32_t t) {
       }
       break;
     }
+    case WAKE: {
+      // "Now listening": a bright comet sweeps fast around the ring, LED_WAKE_TURNS
+      // times in LED_WAKE_MS, then the ring settles into LISTENING by itself.
+      const uint32_t el = t - modeAt;
+      if (el >= LED_WAKE_MS) {
+        curMode = LISTENING;
+        modeAt = t;
+      }
+      float pos = fmodf(el * (float)LED_WAKE_TURNS * n / LED_WAKE_MS, n);
+      const int len = n / 2 > 3 ? n / 2 : 3;
+      for (int i = 0; i < n; i++) {
+        // Increasing index is clockwise when LED_CLOCKWISE is 1; otherwise mirror.
+        const int j = LED_CLOCKWISE ? i : n - 1 - i;
+        strip.setPixelColor(j, shade(c, comet(i, pos, len, n)));
+      }
+      break;
+    }
     default:
       strip.clear();
   }
@@ -162,7 +182,9 @@ void setCount(uint16_t count) {
 uint16_t count() { return wantCount; }
 
 void setMode(Mode m) {
-  if (m < MODE_COUNT) curMode = m;
+  if (m >= MODE_COUNT) return;
+  modeAt = millis();
+  curMode = m;
 }
 Mode mode() { return curMode; }
 void setColor(uint8_t r, uint8_t g, uint8_t b) { curColor = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b; }

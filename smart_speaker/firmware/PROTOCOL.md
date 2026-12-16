@@ -63,9 +63,13 @@ Mic frames carry 512 samples per channel (32 ms). Keep speaker frames at
 | `wifi_reset` | | forget Wi-Fi and reboot into the setup portal |
 | `reboot` | | |
 
-LED modes: `off`, `idle`, `listening` (follows mic level), `thinking`,
+LED modes: `off`, `idle`, `wake`, `listening` (follows mic level), `thinking`,
 `speaking` (follows output level), `error`, `solid`, `rainbow`. The speaker
 also uses `boot` and `setup` itself.
+
+`wake` is the "now listening" cue: a bright comet makes two fast clockwise
+turns in 0.7 s, then the ring switches to `listening` by itself. Send it the
+moment the wake word is heard; there is no need to send `listening` after it.
 
 ## Speaker → hub messages
 

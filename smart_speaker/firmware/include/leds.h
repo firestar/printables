@@ -16,6 +16,7 @@ enum Mode : uint8_t {
   ERROR_BLINK,// red blink
   SOLID,      // steady colour
   RAINBOW,
+  WAKE,       // "now listening": fast spin for LED_WAKE_MS, then becomes LISTENING
   MODE_COUNT
 };
 
